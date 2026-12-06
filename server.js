@@ -167,7 +167,7 @@ window.CB = {
       if (typeof ev.data === 'string') {
         try {
           var m = JSON.parse(ev.data);
-          if (m.t === 'ready') { SW = m.w; SH = m.h; fit(); stat('LIVE - browser cloud jalan'); }
+          if (m.t === 'ready') { SW = m.w; SH = m.h; fit(); stat('LIVE - browser cloud jalan'); if (!window._navd) { window._navd = 1; setTimeout(function () { CB.nav('https://www.google.com'); }, 300); } }
           if (m.t === 'err') stat('server: ' + m.msg);
           if (m.t === 'url' && m.url) { try { CloudCtl.onUrl(m.url); } catch (e) {} }
         } catch (e) {}
