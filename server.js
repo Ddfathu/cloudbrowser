@@ -14,6 +14,7 @@ const PORT = parseInt(process.env.PORT || '8080', 10);
 const TOKEN = process.env.CB_TOKEN || 'dev-token';
 const CDP_PORT = 9222;
 const VIEW_W = 412, VIEW_H = 915, DSF = 2;
+let curW = VIEW_W, curH = VIEW_H;
 
 function findChrome() {
   if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
@@ -122,9 +123,9 @@ async function openPageSession() {
   pageSession = a.sessionId;
   await cdp.send('Page.enable', {}, pageSession);
   await cdp.send('Emulation.setDeviceMetricsOverride',
-    { width: VIEW_W, height: VIEW_H, deviceScaleFactor: DSF, mobile: true }, pageSession);
+    { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
   await cdp.send('Page.startScreencast',
-    { format: 'jpeg', quality: 55, maxWidth: VIEW_W * DSF, maxHeight: VIEW_H * DSF, everyNthFrame: 1 }, pageSession);
+    { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
 }
 let pageTargetId = null;
 
@@ -152,8 +153,10 @@ function fit() {
   draw();
 }
 function draw() { if (imgReady) { try { ctx.drawImage(img, 0, 0, cv.width, cv.height); } catch (e) {} } }
-window.addEventListener('resize', fit);
+var rzT = null;
+window.addEventListener('resize', function () { fit(); clearTimeout(rzT); rzT = setTimeout(sendResize, 300); });
 function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function sendResize() { send({ t: 'resize', w: window.innerWidth, h: window.innerHeight }); }
 window.CB = {
   connect: function () {
     var tok = '';
@@ -162,7 +165,7 @@ window.CB = {
     stat('menyambung ke server cloud...');
     ws = new WebSocket('wss://' + location.host + '/stream?token=' + encodeURIComponent(tok));
     ws.binaryType = 'arraybuffer';
-    ws.onopen = function () { stat('tersambung, nunggu frame...'); };
+    ws.onopen = function () { stat('tersambung, nunggu frame...'); sendResize(); };
     ws.onmessage = function (ev) {
       if (typeof ev.data === 'string') {
         try {
@@ -246,7 +249,7 @@ wss.on('connection', async (ws) => {
   console.log('[cb] klien tersambung');
   try {
     await openPageSession();
-    ws.send(JSON.stringify({ t: 'ready', w: VIEW_W, h: VIEW_H, dsf: DSF }));
+    ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF }));
   } catch (e) {
     ws.send(JSON.stringify({ t: 'err', msg: String(e && e.message || e) }));
     ws.close(); return;
@@ -256,7 +259,20 @@ wss.on('connection', async (ws) => {
     let m; try { m = JSON.parse(d.toString()); } catch (e) { return; }
     if (!pageSession || !cdp) return;
     try {
-      if (m.t === 'nav') {
+      if (m.t === 'resize') {
+        const w = Math.max(200, Math.min(1200, m.w | 0));
+        const h = Math.max(200, Math.min(2400, m.h | 0));
+        if (w !== curW || h !== curH) {
+          curW = w; curH = h;
+          await cdp.send('Page.stopScreencast', {}, pageSession);
+          await cdp.send('Emulation.setDeviceMetricsOverride',
+            { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
+          await cdp.send('Page.startScreencast',
+            { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
+          ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF }));
+          console.log('[cb] resize ->', curW, 'x', curH);
+        }
+      } else if (m.t === 'nav') {
         const r = await cdp.send('Page.navigate', { url: m.url }, pageSession);
         console.log('[cb] navigate ->', JSON.stringify(r));
       } else if (m.t === 'tap') {
@@ -265,7 +281,7 @@ wss.on('connection', async (ws) => {
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base }, pageSession);
       } else if (m.t === 'wheel') {
         await cdp.send('Input.dispatchMouseEvent',
-          { type: 'mouseWheel', x: m.x || VIEW_W / 2, y: m.y || VIEW_H / 2, deltaX: 0, deltaY: m.dy || 0 }, pageSession);
+          { type: 'mouseWheel', x: m.x || curW / 2, y: m.y || curH / 2, deltaX: 0, deltaY: m.dy || 0 }, pageSession);
       } else if (m.t === 'text') {
         await cdp.send('Input.insertText', { text: m.text || '' }, pageSession);
       } else if (m.t === 'key') {
