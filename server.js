@@ -122,6 +122,7 @@ async function openPageSession() {
   const a = await cdp.send('Target.attachToTarget', { targetId: pageTargetId, flatten: true });
   pageSession = a.sessionId;
   await cdp.send('Page.enable', {}, pageSession);
+  try { await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }, pageSession); } catch (e) { }
   await cdp.send('Emulation.setDeviceMetricsOverride',
     { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
   await cdp.send('Page.startScreencast',
@@ -231,6 +232,16 @@ const server = http.createServer((req, res) => {
   res.end('nggak ada');
 });
 
+const FOCUS_JS = `(function(x,y){try{
+  if (document.activeElement && document.activeElement !== document.body) return 'sudah-fokus';
+  var e = document.elementFromPoint(x, y); if (!e) return 'kosong';
+  function ed(el){ return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable); }
+  if (ed(e)) { e.focus(); return 'fokus-langsung'; }
+  if (e.querySelector) { var q = e.querySelector('input, textarea, select, [contenteditable]'); if (q) { q.focus(); return 'fokus-anak'; } }
+  if (e.closest) { var l = e.closest('label'); if (l && l.control) { l.control.focus(); return 'fokus-label'; } }
+  return 'bukan-kolom';
+} catch (err) { return 'err'; }})(%X%, %Y%)`;
+
 const wss = new WebSocket.Server({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
   const u = new URL(req.url, 'http://x');
@@ -280,6 +291,11 @@ wss.on('connection', async (ws) => {
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: m.x, y: m.y }, pageSession);
         await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base }, pageSession);
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base }, pageSession);
+        await new Promise(r => setTimeout(r, 120));
+        try {
+          const expr = FOCUS_JS.replace('%X%', String(m.x | 0)).replace('%Y%', String(m.y | 0));
+          await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }, pageSession);
+        } catch (e) { }
       } else if (m.t === 'wheel') {
         await cdp.send('Input.dispatchMouseEvent',
           { type: 'mouseWheel', x: m.x || curW / 2, y: m.y || curH / 2, deltaX: 0, deltaY: m.dy || 0 }, pageSession);
