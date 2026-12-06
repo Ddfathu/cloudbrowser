@@ -128,10 +128,104 @@ async function openPageSession() {
 }
 let pageTargetId = null;
 
+const PAGE_HTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>cloudbrowser</title>
+<style>
+  html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}
+  canvas{display:block;margin:0 auto;touch-action:none;background:#111}
+</style></head><body>
+<canvas id="cv"></canvas>
+<script>
+"use strict";
+var cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+var ws = null, SW = 412, SH = 915;
+var img = new Image(), imgReady = false;
+function stat(s) { try { CloudCtl.onStatus(s); } catch (e) {} }
+function fit() {
+  var W = window.innerWidth, H = window.innerHeight;
+  var sc = Math.min(W / SW, H / SH);
+  cv.width = Math.max(2, Math.round(SW * sc));
+  cv.height = Math.max(2, Math.round(SH * sc));
+  cv.style.marginTop = Math.round((H - cv.height) / 2) + 'px';
+  draw();
+}
+function draw() { if (imgReady) { try { ctx.drawImage(img, 0, 0, cv.width, cv.height); } catch (e) {} } }
+window.addEventListener('resize', fit);
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+window.CB = {
+  connect: function () {
+    var tok = '';
+    try { tok = new URLSearchParams(location.search).get('token') || ''; } catch (e) {}
+    try { if (ws) ws.close(); } catch (e) {}
+    stat('menyambung ke server cloud...');
+    ws = new WebSocket('wss://' + location.host + '/stream?token=' + encodeURIComponent(tok));
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = function () { stat('tersambung, nunggu frame...'); };
+    ws.onmessage = function (ev) {
+      if (typeof ev.data === 'string') {
+        try {
+          var m = JSON.parse(ev.data);
+          if (m.t === 'ready') { SW = m.w; SH = m.h; fit(); stat('LIVE - browser cloud jalan'); }
+          if (m.t === 'err') stat('server: ' + m.msg);
+          if (m.t === 'url' && m.url) { try { CloudCtl.onUrl(m.url); } catch (e) {} }
+        } catch (e) {}
+        return;
+      }
+      var ou = URL.createObjectURL(new Blob([ev.data], { type: 'image/jpeg' }));
+      var im = new Image();
+      im.onload = function () { img = im; imgReady = true; draw(); URL.revokeObjectURL(ou); };
+      im.src = ou;
+    };
+    ws.onclose = function () { stat('koneksi putus'); };
+    ws.onerror = function () { stat('error koneksi'); };
+  },
+  disconnect: function () { try { if (ws) ws.close(); } catch (e) {} ws = null; },
+  nav: function (u) { send({ t: 'nav', url: u }); },
+  back: function () { send({ t: 'back' }); },
+  reload: function () { send({ t: 'reload' }); },
+  typeText: function (s) { send({ t: 'text', text: s }); },
+  key: function (k) { send({ t: 'key', key: k }); }
+};
+var tx = 0, ty = 0, lt = 0, moved = false, lastWheel = 0;
+function pos(t) {
+  var r = cv.getBoundingClientRect();
+  return { x: Math.round((t.clientX - r.left) * SW / r.width), y: Math.round((t.clientY - r.top) * SH / r.height) };
+}
+cv.addEventListener('touchstart', function (e) { var t = e.touches[0]; tx = t.clientX; ty = t.clientY; lt = Date.now(); moved = false; }, { passive: true });
+cv.addEventListener('touchmove', function (e) {
+  e.preventDefault();
+  var t = e.touches[0];
+  var r = cv.getBoundingClientRect();
+  var dy = (ty - t.clientY) * SH / r.height;
+  if (Math.abs(t.clientX - tx) > 6 || Math.abs(t.clientY - ty) > 6) moved = true;
+  var now = Date.now();
+  if (moved && now - lastWheel > 60 && Math.abs(dy) >= 3) {
+    var p = pos(t);
+    send({ t: 'wheel', x: p.x, y: p.y, dy: Math.round(dy) });
+    lastWheel = now; tx = t.clientX; ty = t.clientY;
+  }
+}, { passive: false });
+cv.addEventListener('touchend', function (e) {
+  if (!moved && Date.now() - lt < 400) { var p = pos(e.changedTouches[0]); send({ t: 'tap', x: p.x, y: p.y }); }
+});
+fit();
+CB.connect();
+</script></body></html>`;
+
 const server = http.createServer((req, res) => {
-  if (req.url === '/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('cloudbrowser jalan. Sambungkan WebSocket ke /stream?token=...');
+  let u;
+  try { u = new URL(req.url, 'http://x'); } catch (e) { res.writeHead(400); res.end('bad url'); return; }
+  if (u.pathname === '/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
+  if (u.pathname === '/') {
+    if (u.searchParams.get('token') !== TOKEN) { res.writeHead(403, { 'Content-Type': 'text/plain' }); res.end('token salah'); return; }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(PAGE_HTML);
+    return;
+  }
+  res.writeHead(404, { 'Content-Type': 'text/plain' });
+  res.end('nggak ada');
 });
 
 const wss = new WebSocket.Server({ noServer: true });
