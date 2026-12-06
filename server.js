@@ -277,6 +277,7 @@ wss.on('connection', async (ws) => {
         console.log('[cb] navigate ->', JSON.stringify(r));
       } else if (m.t === 'tap') {
         const base = { x: m.x, y: m.y, button: 'left', clickCount: 1 };
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: m.x, y: m.y }, pageSession);
         await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base }, pageSession);
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base }, pageSession);
       } else if (m.t === 'wheel') {
