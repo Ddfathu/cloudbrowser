@@ -127,7 +127,7 @@ async function openPageSession() {
   await cdp.send('Emulation.setDeviceMetricsOverride',
     { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
   await cdp.send('Page.startScreencast',
-    { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
+    { format: 'jpeg', quality: 88, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
   pageFresh = true;
 }
 let pageTargetId = null;
@@ -251,7 +251,16 @@ const FOCUS_JS = `(function(x,y){try{
   if (e.querySelector) { var q = e.querySelector('input, textarea, select, [contenteditable]'); if (q) { q.focus(); return 'fokus-anak'; } }
   if (e.closest) { var l = e.closest('label'); if (l && l.control) { l.control.focus(); return 'fokus-label'; } }
   var all = document.querySelectorAll('input, textarea, select, [contenteditable]');
-  for (var i = 0; i < all.length; i++) { var r = all[i].getBoundingClientRect(); if (x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2) { all[i].focus(); return 'fokus-area'; } }
+  var best = null, bestD = 1e9;
+  for (var i = 0; i < all.length; i++) {
+    var r = all[i].getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    var dx = x < r.left ? r.left - x : (x > r.right ? x - r.right : 0);
+    var dy = y < r.top ? r.top - y : (y > r.bottom ? y - r.bottom : 0);
+    var dd = dx * dx + dy * dy;
+    if (dd < bestD) { bestD = dd; best = all[i]; }
+  }
+  if (best && bestD <= 900) { best.focus(); return 'fokus-dekat'; }
   return 'bukan-kolom';
 } catch (err) { return 'err'; }})(%X%, %Y%)`;
 
@@ -278,7 +287,7 @@ wss.on('connection', async (ws) => {
       pageFresh = false;
       try {
         await cdp.send('Page.startScreencast',
-          { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
+          { format: 'jpeg', quality: 88, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
       } catch (e) { }
     }
     ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF, fresh: pageFresh }));
@@ -300,7 +309,7 @@ wss.on('connection', async (ws) => {
           await cdp.send('Emulation.setDeviceMetricsOverride',
             { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
           await cdp.send('Page.startScreencast',
-            { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
+            { format: 'jpeg', quality: 88, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
           ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF, fresh: pageFresh }));
           console.log('[cb] resize ->', curW, 'x', curH);
         }
