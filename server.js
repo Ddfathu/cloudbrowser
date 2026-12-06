@@ -250,6 +250,8 @@ const FOCUS_JS = `(function(x,y){try{
   if (ed(e)) { e.focus(); return 'fokus-langsung'; }
   if (e.querySelector) { var q = e.querySelector('input, textarea, select, [contenteditable]'); if (q) { q.focus(); return 'fokus-anak'; } }
   if (e.closest) { var l = e.closest('label'); if (l && l.control) { l.control.focus(); return 'fokus-label'; } }
+  var all = document.querySelectorAll('input, textarea, select, [contenteditable]');
+  for (var i = 0; i < all.length; i++) { var r = all[i].getBoundingClientRect(); if (x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2) { all[i].focus(); return 'fokus-area'; } }
   return 'bukan-kolom';
 } catch (err) { return 'err'; }})(%X%, %Y%)`;
 
