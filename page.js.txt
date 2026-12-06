@@ -25,7 +25,13 @@ function draw() { if (imgReady) { try { ctx.drawImage(img, 0, 0, cv.width, cv.he
 var rzT = null;
 window.addEventListener('resize', function () { fit(); clearTimeout(rzT); rzT = setTimeout(sendResize, 300); });
 function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
-function sendResize() { send({ t: 'resize', w: window.innerWidth, h: window.innerHeight }); }
+var _lastW = 0;
+function sendResize() {
+  var w = window.innerWidth;
+  if (w === _lastW) return;
+  _lastW = w;
+  send({ t: 'resize', w: w, h: window.innerHeight });
+}
 window.CB = {
   connect: function () {
     var tok = '';
@@ -40,7 +46,7 @@ window.CB = {
       if (typeof ev.data === 'string') {
         try {
           var m = JSON.parse(ev.data);
-          if (m.t === 'ready') { SW = m.w; SH = m.h; fit(); stat('LIVE - browser cloud jalan'); if (m.fresh) { setTimeout(function () { CB.nav('https://www.google.com'); }, 300); } }
+          if (m.t === 'ready') { SW = m.w; SH = m.h; fit(); if (m.w !== window.innerWidth) { _lastW = 0; sendResize(); } stat('LIVE - browser cloud jalan'); if (m.fresh) { setTimeout(function () { CB.nav('https://www.google.com'); }, 300); } }
           if (m.t === 'err') stat('server: ' + m.msg);
           if (m.t === 'url' && m.url) { try { CloudCtl.onUrl(m.url); } catch (e) {} }
         } catch (e) {}
