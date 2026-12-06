@@ -1,7 +1,8 @@
 // cloudbrowser — server browser awan gaya Puffin versi DIY.
 // Chrome Headless Shell jalan di server; gambarnya (screencast CDP, JPEG)
 // di-stream ke klien lewat WebSocket; sentuhan/ketikan klien diteruskan
-// balik sebagai event Input CDP. Satu sesi saja (RAM server kecil).
+// balik sebagai event Input CDP. Multi-sesi: tiap HP (param s) dapat
+// halaman Chrome sendiri, maks MAX_SESI sesi (RAM server kecil).
 //
 // Env: PORT, CB_TOKEN (wajib di produksi), CHROME_BIN (path biner chrome)
 const http = require('http');
@@ -14,8 +15,7 @@ const PORT = parseInt(process.env.PORT || '8080', 10);
 const TOKEN = process.env.CB_TOKEN || 'dev-token';
 const CDP_PORT = 9222;
 const VIEW_W = 412, VIEW_H = 915, DSF = 2;
-let curW = VIEW_W, curH = VIEW_H;
-let pageFresh = true;
+
 
 function findChrome() {
   if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
@@ -31,9 +31,17 @@ function findChrome() {
 
 let chromeProc = null;
 let cdp = null;          // koneksi CDP ke browser
-let pageSession = null;  // sessionId target halaman aktif
-let client = null;       // websocket klien (HP) yang sedang tersambung
 let starting = null;     // promise anti dobel-start
+const MAX_SESI = 4;
+const sessions = new Map();  // sid -> { sid, targetId, pageSession, client, curW, curH, fresh }
+function getSession(sid) {
+  let s = sessions.get(sid);
+  if (!s) {
+    s = { sid, targetId: null, pageSession: null, client: null, curW: VIEW_W, curH: VIEW_H, fresh: true };
+    sessions.set(sid, s);
+  }
+  return s;
+}
 
 class CDP {
   constructor(ws) {
@@ -89,7 +97,7 @@ async function ensureChrome() {
       'about:blank'
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
     chromeProc.stderr.on('data', (d) => process.stderr.write('[chrome] ' + d));
-    chromeProc.on('exit', (c) => { console.log('[cb] chrome exit', c); cdp = null; pageSession = null; chromeProc = null; });
+    chromeProc.on('exit', (c) => { console.log('[cb] chrome exit', c); cdp = null; chromeProc = null; for (const s of sessions.values()) { s.pageSession = null; s.targetId = null; s.client = null; s.fresh = true; } });
     let ver = null;
     for (let i = 0; i < 40 && !ver; i++) {
       try { ver = await httpJson(CDP_PORT, '/json/version'); } catch (e) { await new Promise(r => setTimeout(r, 500)); }
@@ -99,12 +107,16 @@ async function ensureChrome() {
     await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
     cdp = new CDP(ws);
     cdp.on((m) => {
-      if (m.method === 'Page.screencastFrame' && m.sessionId === pageSession) {
-        const sid = m.params.sessionId;
-        if (client && client.readyState === WebSocket.OPEN) {
-          client.send(Buffer.from(m.params.data, 'base64'), { binary: true });
+      if (m.method === 'Page.screencastFrame') {
+        for (const s of sessions.values()) {
+          if (s.pageSession && s.pageSession === m.sessionId) {
+            if (s.client && s.client.readyState === WebSocket.OPEN) {
+              s.client.send(Buffer.from(m.params.data, 'base64'), { binary: true });
+            }
+            cdp.send('Page.screencastFrameAck', { sessionId: m.params.sessionId }, s.pageSession).catch(() => { });
+            break;
+          }
         }
-        cdp.send('Page.screencastFrameAck', { sessionId: sid }, pageSession).catch(() => { });
       }
     });
     console.log('[cb] chrome siap');
@@ -112,25 +124,28 @@ async function ensureChrome() {
   try { await starting; } finally { starting = null; }
 }
 
-async function openPageSession() {
+async function startCast(s) {
+  await cdp.send('Page.startScreencast',
+    { format: 'jpeg', quality: 88, maxWidth: s.curW * DSF, maxHeight: s.curH * DSF, everyNthFrame: 1 }, s.pageSession);
+}
+
+async function openPageSession(s) {
   await ensureChrome();
-  if (pageSession) {
-    try { await cdp.send('Target.closeTarget', { targetId: pageTargetId }); } catch (e) { }
-    pageSession = null;
+  if (s.pageSession) {
+    try { await cdp.send('Target.closeTarget', { targetId: s.targetId }); } catch (e) { }
+    s.pageSession = null;
   }
   const t = await cdp.send('Target.createTarget', { url: 'about:blank' });
-  pageTargetId = t.targetId;
-  const a = await cdp.send('Target.attachToTarget', { targetId: pageTargetId, flatten: true });
-  pageSession = a.sessionId;
-  await cdp.send('Page.enable', {}, pageSession);
-  try { await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }, pageSession); } catch (e) { }
+  s.targetId = t.targetId;
+  const a = await cdp.send('Target.attachToTarget', { targetId: s.targetId, flatten: true });
+  s.pageSession = a.sessionId;
+  await cdp.send('Page.enable', {}, s.pageSession);
+  try { await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }, s.pageSession); } catch (e) { }
   await cdp.send('Emulation.setDeviceMetricsOverride',
-    { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
-  await cdp.send('Page.startScreencast',
-    { format: 'jpeg', quality: 88, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
-  pageFresh = true;
+    { width: s.curW, height: s.curH, deviceScaleFactor: DSF, mobile: true }, s.pageSession);
+  await startCast(s);
+  s.fresh = true;
 }
-let pageTargetId = null;
 
 const PAGE_HTML = `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
@@ -170,10 +185,12 @@ window.CB = {
   connect: function () {
     var tok = '';
     try { tok = new URLSearchParams(location.search).get('token') || ''; } catch (e) {}
+    var sidq = '';
+    try { sidq = new URLSearchParams(location.search).get('s') || ''; } catch (e) {}
     _wantConn = true;
     try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
     stat('menyambung ke server cloud...');
-    ws = new WebSocket('wss://' + location.host + '/stream?token=' + encodeURIComponent(tok));
+    ws = new WebSocket('wss://' + location.host + '/stream?token=' + encodeURIComponent(tok) + (sidq ? '&s=' + encodeURIComponent(sidq) : ''));
     ws.binaryType = 'arraybuffer';
     ws.onopen = function () { _retry = 0; stat('tersambung, nunggu frame...'); sendResize(); };
     ws.onmessage = function (ev) {
@@ -292,90 +309,96 @@ server.on('upgrade', (req, socket, head) => {
   if (u.pathname !== '/stream' || u.searchParams.get('token') !== TOKEN) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return;
   }
+  const rawSid = u.searchParams.get('s') || 'default';
+  req.cbSid = /^[a-zA-Z0-9_-]{1,32}$/.test(rawSid) ? rawSid : 'default';
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
 });
 
-wss.on('connection', async (ws) => {
-  if (client && client.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ t: 'err', msg: 'sesi lagi dipakai' }));
+wss.on('connection', async (ws, req) => {
+  const sid = (req && req.cbSid) || 'default';
+  if (!sessions.has(sid) && sessions.size >= MAX_SESI) {
+    ws.send(JSON.stringify({ t: 'err', msg: 'server penuh (maks ' + MAX_SESI + ' HP barengan)' }));
     ws.close(); return;
   }
-  client = ws;
-  console.log('[cb] klien tersambung');
-  try {
-    if (!pageSession) {
-      await openPageSession();
+  const S = getSession(sid);
+  if (S.client && S.client.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ t: 'err', msg: 'layar kamu lagi dipakai koneksi lain' }));
+    ws.close(); return;
+  }
+  S.client = ws;
+  console.log('[cb] klien tersambung:', sid, '(total sesi:', sessions.size + ')');
+  const siap = (async () => {
+    if (!S.pageSession) {
+      await openPageSession(S);
     } else {
-      pageFresh = false;
-      try {
-        await cdp.send('Page.startScreencast',
-          { format: 'jpeg', quality: 88, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
-      } catch (e) { }
+      S.fresh = false;
+      try { await startCast(S); } catch (e) { }
     }
-    ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF, fresh: pageFresh }));
-  } catch (e) {
-    ws.send(JSON.stringify({ t: 'err', msg: String(e && e.message || e) }));
-    ws.close(); return;
-  }
+    ws.send(JSON.stringify({ t: 'ready', w: S.curW, h: S.curH, dsf: DSF, fresh: S.fresh }));
+  })();
+  siap.catch((e) => {
+    try { ws.send(JSON.stringify({ t: 'err', msg: String(e && e.message || e) })); } catch (err) { }
+    try { ws.close(); } catch (err) { }
+  });
   ws.on('message', async (d, isBinary) => {
+    try { await siap; } catch (e) { return; }
     if (isBinary) return;
     let m; try { m = JSON.parse(d.toString()); } catch (e) { return; }
-    if (!pageSession || !cdp) return;
+    if (!S.pageSession || !cdp) return;
     try {
       if (m.t === 'resize') {
         const w = Math.max(200, Math.min(1200, m.w | 0));
         const h = Math.max(200, Math.min(2400, m.h | 0));
-        if (w !== curW || h !== curH) {
-          curW = w; curH = h;
-          await cdp.send('Page.stopScreencast', {}, pageSession);
+        if (w !== S.curW || h !== S.curH) {
+          S.curW = w; S.curH = h;
+          await cdp.send('Page.stopScreencast', {}, S.pageSession);
           await cdp.send('Emulation.setDeviceMetricsOverride',
-            { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
-          await cdp.send('Page.startScreencast',
-            { format: 'jpeg', quality: 88, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
-          ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF, fresh: pageFresh }));
-          console.log('[cb] resize ->', curW, 'x', curH);
+            { width: S.curW, height: S.curH, deviceScaleFactor: DSF, mobile: true }, S.pageSession);
+          await startCast(S);
+          ws.send(JSON.stringify({ t: 'ready', w: S.curW, h: S.curH, dsf: DSF, fresh: S.fresh }));
+          console.log('[cb] resize', sid, '->', S.curW, 'x', S.curH);
         }
       } else if (m.t === 'ping') {
         try { ws.send(JSON.stringify({ t: 'pong' })); } catch (e) { }
       } else if (m.t === 'nav') {
-        const r = await cdp.send('Page.navigate', { url: m.url }, pageSession);
-        pageFresh = false;
-        console.log('[cb] navigate ->', JSON.stringify(r));
+        const r = await cdp.send('Page.navigate', { url: m.url }, S.pageSession);
+        S.fresh = false;
+        console.log('[cb] navigate', sid, '->', JSON.stringify(r));
       } else if (m.t === 'tap') {
         const base = { x: m.x, y: m.y, button: 'left', clickCount: 1 };
-        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: m.x, y: m.y }, pageSession);
-        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base }, pageSession);
-        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base }, pageSession);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: m.x, y: m.y }, S.pageSession);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base }, S.pageSession);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base }, S.pageSession);
         await new Promise(r => setTimeout(r, 500));
         try {
           const expr = FOCUS_JS.replace('%X%', String(m.x | 0)).replace('%Y%', String(m.y | 0));
-          const fr = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }, pageSession);
-          console.log('[cb] fokus:', fr && fr.result ? fr.result.value : '?');
+          const fr = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }, S.pageSession);
+          console.log('[cb] fokus', sid + ':', fr && fr.result ? fr.result.value : '?');
         } catch (e) { }
       } else if (m.t === 'wheel') {
         await cdp.send('Input.dispatchMouseEvent',
-          { type: 'mouseWheel', x: m.x || curW / 2, y: m.y || curH / 2, deltaX: 0, deltaY: m.dy || 0 }, pageSession);
+          { type: 'mouseWheel', x: m.x || S.curW / 2, y: m.y || S.curH / 2, deltaX: 0, deltaY: m.dy || 0 }, S.pageSession);
       } else if (m.t === 'text') {
-        await cdp.send('Input.insertText', { text: m.text || '' }, pageSession);
+        await cdp.send('Input.insertText', { text: m.text || '' }, S.pageSession);
       } else if (m.t === 'key') {
         const k = m.key || '';
         const vk = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }[k] || 0;
         const base = { key: k, code: k, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
-        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...base }, pageSession);
-        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }, pageSession);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...base }, S.pageSession);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }, S.pageSession);
       } else if (m.t === 'back') {
-        await cdp.send('Runtime.evaluate', { expression: 'history.back()' }, pageSession);
+        await cdp.send('Runtime.evaluate', { expression: 'history.back()' }, S.pageSession);
       } else if (m.t === 'reload') {
-        await cdp.send('Page.reload', {}, pageSession);
+        await cdp.send('Page.reload', {}, S.pageSession);
       }
     } catch (e) { console.log('[cb] input error', e.message); }
   });
   ws.on('close', async () => {
-    console.log('[cb] klien putus');
-    if (client === ws) client = null;
-    if (cdp && pageSession) {
-      try { await cdp.send('Page.stopScreencast', {}, pageSession); } catch (e) { }
-      // sesi halaman SENGAJA dipertahankan: reconnect nyambung ke halaman yang sama
+    console.log('[cb] klien putus:', sid);
+    if (S.client === ws) S.client = null;
+    if (cdp && S.pageSession) {
+      try { await cdp.send('Page.stopScreencast', {}, S.pageSession); } catch (e) { }
+      // sesi halaman dipertahankan: reconnect HP yang sama balik ke halamannya
     }
   });
 });

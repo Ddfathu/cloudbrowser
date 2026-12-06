@@ -36,10 +36,12 @@ window.CB = {
   connect: function () {
     var tok = '';
     try { tok = new URLSearchParams(location.search).get('token') || ''; } catch (e) {}
+    var sidq = '';
+    try { sidq = new URLSearchParams(location.search).get('s') || ''; } catch (e) {}
     _wantConn = true;
     try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
     stat('menyambung ke server cloud...');
-    ws = new WebSocket('wss://' + location.host + '/stream?token=' + encodeURIComponent(tok));
+    ws = new WebSocket('wss://' + location.host + '/stream?token=' + encodeURIComponent(tok) + (sidq ? '&s=' + encodeURIComponent(sidq) : ''));
     ws.binaryType = 'arraybuffer';
     ws.onopen = function () { _retry = 0; stat('tersambung, nunggu frame...'); sendResize(); };
     ws.onmessage = function (ev) {
