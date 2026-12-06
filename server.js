@@ -254,7 +254,7 @@ const FOCUS_JS = `(function(x,y){try{
   var best = null, bestD = 1e9;
   for (var i = 0; i < all.length; i++) {
     var r = all[i].getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) continue;
+    // elemen ukuran 0 tetap dihitung: beberapa situs (Google) nyembunyiin kolom aslinya di balik kotak pajangan
     var dx = x < r.left ? r.left - x : (x > r.right ? x - r.right : 0);
     var dy = y < r.top ? r.top - y : (y > r.bottom ? y - r.bottom : 0);
     var dd = dx * dx + dy * dy;
@@ -324,7 +324,7 @@ wss.on('connection', async (ws) => {
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: m.x, y: m.y }, pageSession);
         await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base }, pageSession);
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base }, pageSession);
-        await new Promise(r => setTimeout(r, 120));
+        await new Promise(r => setTimeout(r, 500));
         try {
           const expr = FOCUS_JS.replace('%X%', String(m.x | 0)).replace('%Y%', String(m.y | 0));
           const fr = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }, pageSession);
