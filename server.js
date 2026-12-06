@@ -280,6 +280,9 @@ const FOCUS_JS = `(function(x,y){try{
     if (dd < bestD) { bestD = dd; best = all[i]; }
   }
   if (best && bestD <= 900) { best.focus(); return 'fokus-dekat'; }
+  var pri = null;
+  for (var j4 = 0; j4 < docs.length; j4++) { pri = docs[j4].querySelector('textarea[name="q"], input[name="q"], input[type="search"]'); if (pri) break; }
+  if (pri && y < window.innerHeight * 0.6) { pri.focus(); return 'fokus-paksa'; }
   return 'bukan-kolom n=' + all.length + ' d=' + Math.round(bestD);
 } catch (err) { return 'err'; }})(%X%, %Y%)`;
 
