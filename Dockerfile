@@ -5,7 +5,7 @@ FROM node:22-slim
 
 # Dependensi sistem untuk chrome-headless-shell
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates fonts-liberation \
+    ca-certificates fonts-liberation unzip \
     libnss3 libnspr4 libdbus-1-3 libexpat1 libxcb1 libxkbcommon0 \
     libatspi2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libasound2 \
     libpango-1.0-0 libcairo2 libx11-6 libxcomposite1 libxdamage1 \
