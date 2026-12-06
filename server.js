@@ -250,10 +250,23 @@ const FOCUS_JS = `(function(x,y){try{
   if (ed(e)) { e.focus(); return 'fokus-langsung'; }
   if (e.querySelector) { var q = e.querySelector('input, textarea, select, [contenteditable]'); if (q) { q.focus(); return 'fokus-anak'; } }
   if (e.closest) { var l = e.closest('label'); if (l && l.control) { l.control.focus(); return 'fokus-label'; } }
-  var all = document.querySelectorAll('input, textarea, select, [contenteditable]');
+  var docs = [document];
+  var ifs = document.querySelectorAll('iframe');
+  for (var j = 0; j < ifs.length; j++) { try { if (ifs[j].contentDocument) docs.push(ifs[j].contentDocument); } catch (e) { } }
+  var all = [];
+  for (var j2 = 0; j2 < docs.length; j2++) { var nl = docs[j2].querySelectorAll('input, textarea, select, [contenteditable]'); for (var k = 0; k < nl.length; k++) all.push(nl[k]); }
   var best = null, bestD = 1e9;
   for (var i = 0; i < all.length; i++) {
     var r = all[i].getBoundingClientRect();
+    if (all[i].ownerDocument !== document) {
+      for (var j3 = 0; j3 < ifs.length; j3++) {
+        if (ifs[j3].contentDocument === all[i].ownerDocument) {
+          var fr2 = ifs[j3].getBoundingClientRect();
+          r = { left: r.left + fr2.left, right: r.right + fr2.left, top: r.top + fr2.top, bottom: r.bottom + fr2.top, width: r.width, height: r.height };
+          break;
+        }
+      }
+    }
     // elemen ukuran 0 tetap dihitung: beberapa situs (Google) nyembunyiin kolom aslinya di balik kotak pajangan
     var dx = x < r.left ? r.left - x : (x > r.right ? x - r.right : 0);
     var dy = y < r.top ? r.top - y : (y > r.bottom ? y - r.bottom : 0);
@@ -261,7 +274,7 @@ const FOCUS_JS = `(function(x,y){try{
     if (dd < bestD) { bestD = dd; best = all[i]; }
   }
   if (best && bestD <= 900) { best.focus(); return 'fokus-dekat'; }
-  return 'bukan-kolom';
+  return 'bukan-kolom n=' + all.length + ' d=' + Math.round(bestD);
 } catch (err) { return 'err'; }})(%X%, %Y%)`;
 
 const wss = new WebSocket.Server({ noServer: true });
