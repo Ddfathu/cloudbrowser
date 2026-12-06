@@ -15,6 +15,7 @@ const TOKEN = process.env.CB_TOKEN || 'dev-token';
 const CDP_PORT = 9222;
 const VIEW_W = 412, VIEW_H = 915, DSF = 2;
 let curW = VIEW_W, curH = VIEW_H;
+let pageFresh = true;
 
 function findChrome() {
   if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
@@ -127,6 +128,7 @@ async function openPageSession() {
     { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
   await cdp.send('Page.startScreencast',
     { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
+  pageFresh = true;
 }
 let pageTargetId = null;
 
@@ -142,7 +144,7 @@ const PAGE_HTML = `<!DOCTYPE html>
 <script>
 "use strict";
 var cv = document.getElementById('cv'), ctx = cv.getContext('2d');
-var ws = null, SW = 412, SH = 915;
+var ws = null, SW = 412, SH = 915, _retry = 0, _wantConn = true;
 var img = new Image(), imgReady = false;
 function stat(s) { try { CloudCtl.onStatus(s); } catch (e) {} }
 function fit() {
@@ -162,16 +164,17 @@ window.CB = {
   connect: function () {
     var tok = '';
     try { tok = new URLSearchParams(location.search).get('token') || ''; } catch (e) {}
-    try { if (ws) ws.close(); } catch (e) {}
+    _wantConn = true;
+    try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
     stat('menyambung ke server cloud...');
     ws = new WebSocket('wss://' + location.host + '/stream?token=' + encodeURIComponent(tok));
     ws.binaryType = 'arraybuffer';
-    ws.onopen = function () { stat('tersambung, nunggu frame...'); sendResize(); };
+    ws.onopen = function () { _retry = 0; stat('tersambung, nunggu frame...'); sendResize(); };
     ws.onmessage = function (ev) {
       if (typeof ev.data === 'string') {
         try {
           var m = JSON.parse(ev.data);
-          if (m.t === 'ready') { SW = m.w; SH = m.h; fit(); stat('LIVE - browser cloud jalan'); if (!window._navd) { window._navd = 1; setTimeout(function () { CB.nav('https://www.google.com'); }, 300); } }
+          if (m.t === 'ready') { SW = m.w; SH = m.h; fit(); stat('LIVE - browser cloud jalan'); if (m.fresh) { setTimeout(function () { CB.nav('https://www.google.com'); }, 300); } }
           if (m.t === 'err') stat('server: ' + m.msg);
           if (m.t === 'url' && m.url) { try { CloudCtl.onUrl(m.url); } catch (e) {} }
         } catch (e) {}
@@ -182,10 +185,16 @@ window.CB = {
       im.onload = function () { img = im; imgReady = true; draw(); URL.revokeObjectURL(ou); };
       im.src = ou;
     };
-    ws.onclose = function () { stat('koneksi putus'); };
+    ws.onclose = function () {
+      if (!_wantConn) { stat('koneksi putus'); return; }
+      _retry++;
+      var d = Math.min(1500 * _retry, 6000);
+      stat('koneksi putus, menyambung ulang ' + Math.round(d / 1000) + ' detik...');
+      setTimeout(function () { if (_wantConn) CB.connect(); }, d);
+    };
     ws.onerror = function () { stat('error koneksi'); };
   },
-  disconnect: function () { try { if (ws) ws.close(); } catch (e) {} ws = null; },
+  disconnect: function () { _wantConn = false; try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {} ws = null; },
   nav: function (u) { send({ t: 'nav', url: u }); },
   back: function () { send({ t: 'back' }); },
   reload: function () { send({ t: 'reload' }); },
@@ -215,6 +224,8 @@ cv.addEventListener('touchend', function (e) {
   if (!moved && Date.now() - lt < 400) { var p = pos(e.changedTouches[0]); send({ t: 'tap', x: p.x, y: p.y }); }
 });
 fit();
+window.__cloudReconnect = function () { _wantConn = true; _retry = 0; CB.connect(); };
+setInterval(function () { send({ t: 'ping' }); }, 25000);
 CB.connect();
 </script></body></html>`;
 
@@ -259,8 +270,16 @@ wss.on('connection', async (ws) => {
   client = ws;
   console.log('[cb] klien tersambung');
   try {
-    await openPageSession();
-    ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF }));
+    if (!pageSession) {
+      await openPageSession();
+    } else {
+      pageFresh = false;
+      try {
+        await cdp.send('Page.startScreencast',
+          { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
+      } catch (e) { }
+    }
+    ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF, fresh: pageFresh }));
   } catch (e) {
     ws.send(JSON.stringify({ t: 'err', msg: String(e && e.message || e) }));
     ws.close(); return;
@@ -280,11 +299,14 @@ wss.on('connection', async (ws) => {
             { width: curW, height: curH, deviceScaleFactor: DSF, mobile: true }, pageSession);
           await cdp.send('Page.startScreencast',
             { format: 'jpeg', quality: 75, maxWidth: curW * DSF, maxHeight: curH * DSF, everyNthFrame: 1 }, pageSession);
-          ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF }));
+          ws.send(JSON.stringify({ t: 'ready', w: curW, h: curH, dsf: DSF, fresh: pageFresh }));
           console.log('[cb] resize ->', curW, 'x', curH);
         }
+      } else if (m.t === 'ping') {
+        try { ws.send(JSON.stringify({ t: 'pong' })); } catch (e) { }
       } else if (m.t === 'nav') {
         const r = await cdp.send('Page.navigate', { url: m.url }, pageSession);
+        pageFresh = false;
         console.log('[cb] navigate ->', JSON.stringify(r));
       } else if (m.t === 'tap') {
         const base = { x: m.x, y: m.y, button: 'left', clickCount: 1 };
@@ -294,7 +316,8 @@ wss.on('connection', async (ws) => {
         await new Promise(r => setTimeout(r, 120));
         try {
           const expr = FOCUS_JS.replace('%X%', String(m.x | 0)).replace('%Y%', String(m.y | 0));
-          await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }, pageSession);
+          const fr = await cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true }, pageSession);
+          console.log('[cb] fokus:', fr && fr.result ? fr.result.value : '?');
         } catch (e) { }
       } else if (m.t === 'wheel') {
         await cdp.send('Input.dispatchMouseEvent',
@@ -319,8 +342,7 @@ wss.on('connection', async (ws) => {
     if (client === ws) client = null;
     if (cdp && pageSession) {
       try { await cdp.send('Page.stopScreencast', {}, pageSession); } catch (e) { }
-      try { await cdp.send('Target.closeTarget', { targetId: pageTargetId }); } catch (e) { }
-      pageSession = null;
+      // sesi halaman SENGAJA dipertahankan: reconnect nyambung ke halaman yang sama
     }
   });
 });
